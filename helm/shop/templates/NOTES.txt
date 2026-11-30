@@ -1,0 +1,8 @@
+The shop is deployed to namespace {{ .Release.Namespace }}.
+
+Try it:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/api-gateway 3000:3000
+  curl -s localhost:3000/api/products
+  curl -s -X POST localhost:3000/api/orders -H 'content-type: application/json' -H 'x-user-id: me' -d '{"productId":"p1","quantity":1}'
+
+Traffic generator: {{ if .Values.trafficGenerator.enabled }}ON (one request every {{ .Values.trafficGenerator.intervalMs }}ms){{ else }}OFF{{ end }}

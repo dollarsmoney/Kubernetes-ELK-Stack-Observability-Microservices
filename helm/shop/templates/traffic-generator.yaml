@@ -1,0 +1,34 @@
+{{- if .Values.trafficGenerator.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: traffic-generator
+  labels:
+    {{- include "shop.labels" (dict "root" $ "name" "traffic-generator") | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: traffic-generator
+  template:
+    metadata:
+      labels:
+        app: traffic-generator
+        {{- include "shop.labels" (dict "root" $ "name" "traffic-generator") | nindent 8 }}
+    spec:
+      containers:
+        - name: traffic-generator
+          image: "{{ .Values.image.repository }}/traffic-generator:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: SERVICE_NAME
+              value: traffic-generator
+            - name: TARGET_URL
+              value: {{ .Values.trafficGenerator.targetUrl | quote }}
+            - name: INTERVAL_MS
+              value: {{ .Values.trafficGenerator.intervalMs | quote }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- include "shop.securityContext" . | nindent 12 }}
+{{- end }}

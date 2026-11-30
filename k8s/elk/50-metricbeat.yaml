@@ -1,0 +1,112 @@
+# Metricbeat: one pod per node (DaemonSet). It collects metrics and writes them straight to Elasticsearch
+# (metrics skip Logstash because they're already structured).
+#
+#   1) prometheus module: autodiscover finds pods labelled metrics-scrape=true and scrapes <podIP>:8080/metrics
+#      every 10s. These are your app metrics (http_requests_total, orders_created_total, ...).
+#   2) kubernetes module: asks the kubelet (:10250) for node, pod and container CPU, memory, network and filesystem usage.
+#
+# Data lands in the data stream "metricbeat-9.5.0". Use data view metricbeat-* in Kibana.
+apiVersion: beat.k8s.elastic.co/v1beta1
+kind: Beat
+metadata:
+  name: metricbeat
+  namespace: observability
+spec:
+  type: metricbeat
+  version: 9.5.0
+  elasticsearchRef:
+    name: elasticsearch
+  config:
+    metricbeat:
+      autodiscover:
+        providers:
+          - type: kubernetes
+            scope: node
+            node: ${NODE_NAME}
+            templates:
+              - condition:
+                  equals:
+                    kubernetes.labels.metrics-scrape: "true"
+                config:
+                  - module: prometheus
+                    metricsets: ["collector"]
+                    period: 10s
+                    hosts: ["${data.host}:8080"]
+                    metrics_path: /metrics
+                    # use_types: counters/gauges/histograms keep their types (histograms -> ES histogram field)
+                    # rate_counters: also store per-period rates, e.g. prometheus.http_requests_total.rate
+                    use_types: true
+                    rate_counters: true
+      modules:
+        - module: kubernetes
+          metricsets: ["node", "system", "pod", "container", "volume"]
+          period: 10s
+          node: ${NODE_NAME}
+          hosts: ["https://${NODE_IP}:10250"]
+          bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+          ssl.verification_mode: none # minikube's kubelet uses a self-signed certificate
+    # Single-node cluster, so no replica shards (otherwise health stays yellow).
+    setup.template.settings:
+      index.number_of_replicas: 0
+  daemonSet:
+    podTemplate:
+      spec:
+        serviceAccountName: metricbeat
+        automountServiceAccountToken: true
+        hostNetwork: true # lets it reach the kubelet on the node IP
+        dnsPolicy: ClusterFirstWithHostNet
+        containers:
+          - name: metricbeat
+            securityContext:
+              runAsUser: 0 # its state directory is a root-owned hostPath on the node
+            env:
+              - name: NODE_NAME
+                valueFrom:
+                  fieldRef:
+                    fieldPath: spec.nodeName
+              - name: NODE_IP
+                valueFrom:
+                  fieldRef:
+                    fieldPath: status.hostIP
+            resources:
+              requests: { memory: 128Mi, cpu: 50m }
+              limits: { memory: 300Mi }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: metricbeat
+  namespace: observability
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: metricbeat
+rules:
+  - apiGroups: [""]
+    resources: ["nodes", "namespaces", "events", "pods", "services", "persistentvolumes", "persistentvolumeclaims"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets", "deployments", "statefulsets", "daemonsets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["nodes/stats", "nodes/metrics", "nodes/proxy"]
+    verbs: ["get"]
+  - nonResourceURLs: ["/metrics"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: metricbeat
+subjects:
+  - kind: ServiceAccount
+    name: metricbeat
+    namespace: observability
+roleRef:
+  kind: ClusterRole
+  name: metricbeat
+  apiGroup: rbac.authorization.k8s.io

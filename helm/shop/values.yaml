@@ -1,0 +1,45 @@
+# Images are built straight into minikube's Docker daemon (see `make build`),
+# so there's no registry. Each service runs from <repository>/<service-name>:<tag>.
+image:
+  repository: shop
+  tag: dev
+  pullPolicy: IfNotPresent
+
+# Every service listens on this port inside its container.
+# A fixed port lets Metricbeat scrape <podIP>:8080/metrics for any pod labelled metrics-scrape=true.
+containerPort: 8080
+
+logLevel: info
+
+services:
+  - name: api-gateway
+    port: 3000
+    replicas: 1
+    env:
+      ORDERS_URL: http://orders-service:3001
+      INVENTORY_URL: http://inventory-service:3002
+
+  - name: orders-service
+    port: 3001
+    replicas: 1
+    env:
+      INVENTORY_URL: http://inventory-service:3002
+
+  - name: inventory-service
+    port: 3002
+    replicas: 1
+    env:
+      ERROR_RATE: "0.05" # 5% of reservations fail with a simulated DB timeout
+      SLOW_RATE: "0.05"  # 5% of reservations take 0.8-1.5s
+
+resources:
+  requests:
+    cpu: 25m
+    memory: 64Mi
+  limits:
+    memory: 128Mi
+
+trafficGenerator:
+  enabled: true
+  intervalMs: 500 # one request every 0.5s, about 2 req/s
+  targetUrl: http://api-gateway:3000

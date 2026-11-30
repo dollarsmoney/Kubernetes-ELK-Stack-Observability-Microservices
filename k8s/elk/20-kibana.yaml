@@ -1,0 +1,32 @@
+# Kibana: the UI. ECK wires it to Elasticsearch through elasticsearchRef (credentials + TLS CA).
+# TLS is off on Kibana's own HTTP endpoint so port-forwarding gives plain http://localhost:5601.
+apiVersion: kibana.k8s.elastic.co/v1
+kind: Kibana
+metadata:
+  name: kibana
+  namespace: observability
+spec:
+  version: 9.5.0
+  count: 1
+  elasticsearchRef:
+    name: elasticsearch
+  http:
+    tls:
+      selfSignedCertificate:
+        disabled: true
+  podTemplate:
+    spec:
+      containers:
+        - name: kibana
+          env:
+            # Kibana is a Node.js app. Cap its heap below the container limit so it has room
+            # for native memory. With a 1Gi limit, Kibana 9 sat at the ceiling, spent its time
+            # in garbage collection and stopped responding.
+            - name: NODE_OPTIONS
+              value: "--max-old-space-size=1024"
+          resources:
+            requests:
+              memory: 1536Mi
+              cpu: 250m
+            limits:
+              memory: 1536Mi

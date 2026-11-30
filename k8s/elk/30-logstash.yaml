@@ -1,0 +1,119 @@
+# Logstash: the "L" in ELK. It receives raw log lines from Filebeat, parses them,
+# and writes clean documents to Elasticsearch.
+#
+#   Filebeat --(beats protocol :5044)--> [ input -> filter -> output ] --> Elasticsearch index logstash-shop-YYYY.MM.DD
+#
+# elasticsearchRefs + clusterName "elk" make ECK inject these env vars into the pod:
+#   ELK_ES_HOSTS, ELK_ES_USER, ELK_ES_PASSWORD, ELK_ES_SSL_CERTIFICATE_AUTHORITY
+apiVersion: logstash.k8s.elastic.co/v1alpha1
+kind: Logstash
+metadata:
+  name: logstash
+  namespace: observability
+spec:
+  version: 9.5.0
+  count: 1
+  elasticsearchRefs:
+    - name: elasticsearch
+      clusterName: elk
+  # ECK creates the Service "logstash-ls-beats" from this. Filebeat sends to it.
+  services:
+    - name: beats
+      service:
+        spec:
+          type: ClusterIP
+          ports:
+            - name: beats
+              port: 5044
+              targetPort: 5044
+              protocol: TCP
+  pipelines:
+    - pipeline.id: shop-logs
+      config.string: |
+        input {
+          beats { port => 5044 }
+        }
+
+        filter {
+          # 1) The container log line is a pino JSON string in "message". Parse it into [app].
+          json {
+            source => "message"
+            target => "app"
+            skip_on_invalid_json => true
+            tag_on_failure => ["_not_json"]
+          }
+
+          if "_not_json" not in [tags] and [app][level] {
+            # Keep the raw line for reference and use pino's msg as the readable message.
+            mutate {
+              rename => { "message" => "[event][original]" }
+            }
+            mutate {
+              copy => { "[app][msg]" => "message" }
+            }
+
+            # 2) Map pino's numeric levels to words (ECS field log.level).
+            if [app][level] >= 60      { mutate { add_field => { "[log][level]" => "fatal" } } }
+            else if [app][level] >= 50 { mutate { add_field => { "[log][level]" => "error" } } }
+            else if [app][level] >= 40 { mutate { add_field => { "[log][level]" => "warn"  } } }
+            else if [app][level] >= 30 { mutate { add_field => { "[log][level]" => "info"  } } }
+            else if [app][level] >= 20 { mutate { add_field => { "[log][level]" => "debug" } } }
+            else                       { mutate { add_field => { "[log][level]" => "trace" } } }
+
+            # 3) Use the app's own timestamp as the event time, not the time it was shipped.
+            date {
+              match  => ["[app][time]", "ISO8601"]
+              target => "@timestamp"
+            }
+
+            # 4) Promote useful fields to ECS-style top-level names (easier to query and chart).
+            mutate {
+              copy => {
+                "[app][service]"           => "[service][name]"
+                "[app][reqId]"             => "[http][request][id]"
+                "[app][req][method]"       => "[http][request][method]"
+                "[app][req][url]"          => "[url][path]"
+                "[app][res][statusCode]"   => "[http][response][status_code]"
+                "[app][responseTime]"      => "[http][response][time_ms]"
+                "[app][err][type]"         => "[error][type]"
+                "[app][err][message]"      => "[error][message]"
+                "[app][err][stack]"        => "[error][stack_trace]"
+              }
+            }
+
+            # 5) Drop fields we've already used or that are noise.
+            mutate {
+              remove_field => ["[app][time]", "[app][msg]", "[app][hostname]", "[app][pid]", "[app][err][stack]", "agent", "ecs", "input"]
+            }
+          } else {
+            mutate { add_field => { "[log][level]" => "unknown" } }
+          }
+        }
+
+        output {
+          elasticsearch {
+            hosts => [ "${ELK_ES_HOSTS}" ]
+            user => "${ELK_ES_USER}"
+            password => "${ELK_ES_PASSWORD}"
+            ssl_certificate_authorities => "${ELK_ES_SSL_CERTIFICATE_AUTHORITY}"
+            # A plain daily index (not a data stream), so you can see the indices grow in _cat/indices.
+            # Its mappings come from the "shop-logs" index template created by scripts/es-setup.sh.
+            # The name must start with "logstash-": the user ECK creates for Logstash (role eck_logstash_user_role)
+            # may only write to logstash-*, logs-*, metrics-* and a few other patterns. Anything else gets a 403.
+            index => "logstash-shop-%{+YYYY.MM.dd}"
+            manage_template => false
+          }
+        }
+  podTemplate:
+    spec:
+      containers:
+        - name: logstash
+          env:
+            - name: LS_JAVA_OPTS
+              value: "-Xms512m -Xmx512m"
+          resources:
+            requests:
+              memory: 1Gi
+              cpu: 250m
+            limits:
+              memory: 1Gi

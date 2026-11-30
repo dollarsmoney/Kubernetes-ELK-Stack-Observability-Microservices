@@ -1,0 +1,41 @@
+# Elasticsearch: stores and indexes everything. Kept small for minikube (one node, 1 GB heap).
+#
+# From this resource the ECK operator creates:
+#   StatefulSet  elasticsearch-es-default             the pod: elasticsearch-es-default-0
+#   Service      elasticsearch-es-http :9200 (HTTPS)   what Kibana, Logstash and Metricbeat connect to
+#   Secret       elasticsearch-es-elastic-user         password for the built-in "elastic" superuser
+#   Secret       elasticsearch-es-http-certs-public    the CA that clients use to trust TLS
+apiVersion: elasticsearch.k8s.elastic.co/v1
+kind: Elasticsearch
+metadata:
+  name: elasticsearch
+  namespace: observability
+spec:
+  version: 9.5.0
+  nodeSets:
+    - name: default
+      count: 1
+      config:
+        # minikube doesn't allow raising vm.max_map_count, so turn mmap off instead.
+        node.store.allow_mmap: false
+      podTemplate:
+        spec:
+          containers:
+            - name: elasticsearch
+              env:
+                - name: ES_JAVA_OPTS
+                  value: "-Xms1g -Xmx1g"
+              resources:
+                requests:
+                  memory: 2Gi
+                  cpu: 500m
+                limits:
+                  memory: 2Gi
+      volumeClaimTemplates:
+        - metadata:
+            name: elasticsearch-data # ECK expects this exact name
+          spec:
+            accessModes: ["ReadWriteOnce"]
+            resources:
+              requests:
+                storage: 5Gi

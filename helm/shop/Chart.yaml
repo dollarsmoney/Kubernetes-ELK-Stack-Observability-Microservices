@@ -1,0 +1,6 @@
+apiVersion: v2
+name: shop
+description: Demo shop microservices (api-gateway, orders-service, inventory-service) and a traffic generator, instrumented with pino logs and Prometheus metrics for the ELK lab
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
